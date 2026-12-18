@@ -1,0 +1,71 @@
+# Changelog - Sentinel TUI Client Release
+
+## [v2026.12.006] - Key stays with its host
+
+- **The API key is never sent to another host**: a redirect to a different host drops `X-API-Key` (httpx and urllib); a warning when the client talks plain `http` to a remote machine.
+
+## [v2026.12.005] - Ages with and without a time zone
+
+- **Fixed: the Aegis window (and every "age" column) failed with "can't subtract offset-naive and offset-aware datetimes"** when the server sent a time without a zone. A time without a zone is now taken as local time.
+
+## [v2026.12.004] - API key login, honest errors, new windows
+
+- **Login with an API key** (`API_KEY` in the config or `SENTINEL_API_KEY`): works with 2FA accounts and respects the scope of the key. The password login stays; without a stored password the client asks.
+- **A failed request is no longer an empty list.** Before, an unreachable server, a 401 or a 403 wiped the issue list and the header said OK. Now the screen keeps the last data and the header (and the new windows) say why: server unreachable, not logged in, forbidden for this role or scope.
+- New windows: **Vulnerabilities** (`v`), **Security Center** (`S`), **Aegis** (`E`).
+- The config is looked up in `$SENTINEL_CONSOLE_CONFIG`, `~/.config/sentinel/console.conf`, `/etc/sentinel/sentinel_client.conf`.
+- The setup wizard only writes the config (the package already brings the program and its libraries; the old wizard built a second, unlocked venv), creates the file with mode 600 from the first byte and offers the API key.
+- README: Python 3.9+, the real version, every key binding; tests 22 → 40.
+- The single 2 000-line file is split into `console_base`, `console_helpers`, `console_api`, `console_modals` and the main screen; no change in behaviour. The old re-exec into `/opt/sentinel/venv` (a path nothing creates any more) is gone.
+
+## [v2026.12.003] - Dependencies installed with a hash check
+
+- The package installs its dependencies from a lock file per Python version (`pip --require-hashes`); a package swapped on PyPI after the release is refused. `SENTINEL_ALLOW_UNLOCKED=1` turns the check off on purpose. Each release carries an SBOM.
+
+## [v2026.12.002] - English and Czech interface
+
+- The interface is available in English and Czech: `LANG` in the config (set by the setup wizard), otherwise `SENTINEL_LANG`, otherwise the system locale.
+- The language goes with every request (`?lang=` and `X-UI-Lang`), so finding texts (field `text`) and AI answers come from Sentinel in the same language.
+- Setup wizard in both languages, asks for the language and saves it.
+- Code and comments in English; the default URL is `http://localhost:5050`.
+
+## [v2026.12.001] - License
+
+- License changed from MIT to PolyForm Noncommercial 1.0.0.
+
+## [v2026.05.008] - Sentinel TUI Client & Initialization Scripts
+
+This release introduces the official terminal user interface (TUI) for the Sentinel monitoring system, built on the `Textual` framework. It consists of two core scripts designed for high stability, secure authentication, and seamless OS integration.
+
+### Added Files
+* `sentinel_client.py` - The main interactive terminal dashboard and AI chat interface.
+* `sentinel_client_init.py` - The automated installation, environment isolation, and configuration wizard.
+
+### 🚀 Key Features & Architecture (`sentinel_client.py`)
+
+* **Self-Bootstrapping Execution:**
+  * Implemented an internal `os.execl()` bootstrap mechanism. If the script is launched using the system Python, it transparently intercepts the execution and restarts itself inside the dedicated virtual environment (`/opt/sentinel/venv/bin/python`). Eliminates the need for bash wrappers.
+* **Session-Based LDAP Authentication:**
+  * Transitioned from HTTP Basic Auth to a one-time `POST /login` session cookie mechanism via `httpx`. This prevents aggressive polling (every 2 seconds) from flooding the enterprise LDAP server and triggering Fail2Ban lockouts.
+* **Anti-Ban Protection (Auto-Lock):**
+  * Added safety circuit breakers that detect HTTP `401 Unauthorized` and `403 Banned` responses. If triggered (e.g., due to a changed password), the client immediately halts all background API polling to prevent extending the ban window, and displays a critical warning.
+* **Bulletproof Vertical Layout:**
+  * Abandoned CSS `Grid` and `Dock` layouts in favor of a strict `Vertical` stacking flow. This guarantees 100% UI stability without overlapping elements or vanishing headers, even when running inside terminal multiplexers like `tmux` or `screen`.
+* **Dynamic UI Modes & Sorting:**
+  * **Interactive Sorting (`s`):** Users can toggle the data grid between chronological order and a weighted severity order (`CRITICAL` > `WARNING`).
+  * **View Toggling (`c`):** Users can switch between a Split-View (Grid + Chat) and a Full-Screen Chat View for reading extensive AI analysis logs.
+* **Client-Side Metric Aggregation:**
+  * Since the backend API (`/api/v1/issues`) provides a flat array, the client now dynamically calculates the counts for `AGENT`, `ROOT`, and `SECURITY` issues locally in real-time to populate the top status bar.
+* **Safe Terminal Typography:**
+  * Removed problematic emojis (like 🛡️) that caused black-box rendering artifacts due to cell-width miscalculations in certain SSH clients. Replaced them with high-contrast, VS Code-style rich text badges.
+
+### 🛠️ Environment & Setup (`sentinel_client_init.py`)
+
+* **PEP 668 Compliance:**
+  * Designed to safely bypass modern OS restrictions (like "Externally Managed Environment" on Debian/Ubuntu/RHEL). The script automatically builds an isolated `venv` in `/opt/sentinel/venv`.
+* **Automated Dependency Injection:**
+  * Automatically provisions the virtual environment with `textual` and `httpx` via localized `pip` execution without modifying global OS packages.
+* **Secure Configuration Wizard:**
+  * Interactively prompts the administrator for the Sentinel API URL, LDAP Username, and Password.
+  * Generates the configuration file at `/etc/sentinel/sentinel_client.conf`.
+  * Enforces strict `0600` file permissions to ensure LDAP credentials remain readable only by the `root` user or the configuration owner.
