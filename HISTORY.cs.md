@@ -1,0 +1,58 @@
+# Historie změn — Sentinel TUI klient
+
+## [v2026.12.008] - Co pošle server, je jen text
+
+- **Vyžaduje Python 3.11 nebo novější** (3.9 a 3.10 končí). Na RHEL 8/9 balíček `python3.11` nebo `python3.12`; Ubuntu 22.04 už není podporované. Upgrade znovu postaví prostředí vytvořené starším Pythonem.
+- **Bezpečnost:** řídicí sekvence terminálu a jiné skryté znaky v čemkoli ze serveru (jména, zprávy, logy, odpovědi AI) se vypíšou jako `\x1b` a do terminálu se neposílají. AI trend report se už nečte jako markup.
+- **Navrženou akci je potřeba potvrdit**: zobrazí se celý příkaz, stroj i důvod; spustí ji jen `y` nebo tlačítko Spustit, Enter ruší. Příkaz se skrytými znaky z konzole spustit nejde.
+- **Bezpečnost:** přesměrování na jiný server nebo port či zpět na prosté `http` nedostane API klíč ani přihlašovací formulář s heslem (přechod z `http` na `https` na stejném serveru funguje dál).
+
+## [v2026.12.007] - Text nálezů zůstává textem
+
+- Závorky ve jménech a zprávách ze sledovaných strojů se zobrazí tak, jak jsou, a konzoli už neshodí.
+
+## [v2026.12.006] - Klíč zůstává u svého hostitele
+
+- **API klíč se nikdy neposílá jinému hostiteli**: přesměrování na jiný host zahodí `X-API-Key` (httpx i urllib); varování, když klient mluví nešifrovaným `http` se vzdáleným strojem.
+
+## [v2026.12.005] - Stáří s časovou zónou i bez ní
+
+- **Opraveno: okno Aegis (a každý sloupec „stáří“) padalo s „can't subtract offset-naive and offset-aware datetimes“**, když server poslal čas bez zóny. Čas bez zóny se teď bere jako místní.
+
+## [v2026.12.004] - Přihlášení API klíčem, poctivé chyby, nová okna
+
+- **Přihlášení API klíčem** (`API_KEY` v configu nebo `SENTINEL_API_KEY`): funguje s účty s 2FA a respektuje rozsah klíče. Přihlášení heslem zůstává; bez uloženého hesla se klient zeptá.
+- **Neúspěšný požadavek už není prázdný seznam.** Dříve nedostupný server, 401 nebo 403 smazaly seznam nálezů a hlavička hlásila OK. Nově obrazovka drží poslední data a hlavička (i nová okna) řekne proč: server nedostupný, nepřihlášen, zakázáno pro tuto roli nebo rozsah.
+- Nová okna: **Zranitelnosti** (`v`), **Security Center** (`S`), **Aegis** (`E`).
+- Config se hledá v `$SENTINEL_CONSOLE_CONFIG`, `~/.config/sentinel/console.conf`, `/etc/sentinel/sentinel_client.conf`.
+- Průvodce jen zapisuje config (balíček už přináší program i knihovny; starý průvodce stavěl druhé, nezamčené venv), soubor vytvoří s právy 600 od prvního bajtu a nabídne API klíč.
+- README: Python 3.9+, skutečná verze, všechny klávesy; testy 22 → 40.
+- Jediný dvoutisícřádkový soubor je rozdělen na `console_base`, `console_helpers`, `console_api`, `console_modals` a hlavní obrazovku; chování se nemění. Zmizel starý přesun do `/opt/sentinel/venv` (cestu už nic nevytváří).
+
+## [v2026.12.003] - Závislosti se instalují s kontrolou hashe
+
+- Balíček instaluje závislosti ze zámku pro každou verzi Pythonu (`pip --require-hashes`); balíček podvržený na PyPI po vydání se odmítne. `SENTINEL_ALLOW_UNLOCKED=1` kontrolu vypne záměrně. Každé vydání nese SBOM.
+
+## [v2026.12.002] - Rozhraní česky i anglicky
+
+- Rozhraní je česky i anglicky: `LANG` v configu (nastaví ho průvodce), jinak `SENTINEL_LANG`, jinak jazyk systému.
+- Jazyk jde s každým požadavkem (`?lang=` a `X-UI-Lang`), takže texty nálezů (pole `text`) a odpovědi AI přicházejí ze Sentinelu ve stejném jazyce.
+- Průvodce nastavením v obou jazycích, ptá se na jazyk a uloží ho.
+- Kód a komentáře anglicky; výchozí URL je `http://localhost:5050`.
+
+## [v2026.12.001] - Licence
+
+- Licence změněna z MIT na PolyForm Noncommercial 1.0.0.
+
+## [v2026.05.008] - TUI klient a inicializační skript
+
+První vydání terminálového rozhraní Sentinelu nad frameworkem Textual: `sentinel_client.py` (přehled nálezů a AI chat) a `sentinel_client_init.py` (instalace, izolované prostředí a průvodce nastavením).
+
+- Sám se přepne do vlastního virtuálního prostředí (`os.execl`), bez obalovacích skriptů.
+- Přihlášení jednou přes relaci (`POST /login`) místo Basic Auth při každém dotazu — dotazování nezahlcuje LDAP a nespouští fail2ban.
+- Při odpovědi 401/403 okamžitě přestane dotazovat a ukáže varování, aby neprodlužoval blokaci.
+- Stabilní svislé rozvržení i v tmux a screen.
+- Řazení podle času nebo závažnosti, přepínání mezi rozdělenou obrazovkou a celoobrazovkovým chatem.
+- Počty AGENT / ROOT / SECURITY se počítají na klientu.
+- Bez emoji, které v některých SSH klientech rozbíjely šířku buněk.
+- Průvodce: venv v `/opt/sentinel/venv` (PEP 668), instalace `textual` a `httpx`, config `/etc/sentinel/sentinel_client.conf` s právy 0600.

@@ -1,0 +1,1127 @@
+"""The windows (modals) of the console."""
+import asyncio
+import math
+import base64
+import re
+
+from rich.text import Text
+from textual.binding import Binding
+from textual.containers import Vertical, Horizontal, ScrollableContainer
+from textual.screen import ModalScreen
+from textual.widgets import DataTable, Input, Static, Log, Button
+
+from console_base import (  # noqa: F401
+    VERSION,
+    tr,
+)
+from console_helpers import (  # noqa: F401
+    SafeTable,
+    _age,
+    _esc,
+    _sev_cell,
+    _short_dt,
+    channel_of,
+    kb64,
+)
+
+
+
+# ── Help modal ─────────────────────────────────────────────────────────────────
+HELP_TEXT = """\
+ [bold cyan]NAVIGACE[/]
+   [yellow]↑↓[/]          Pohyb v tabulce issues
+   [yellow]PgUp/PgDn[/]   Rychlý pohyb
+   [yellow]Enter[/]       Detail issue (komentáře, akce)
+   [yellow]Space[/]       Bulk: přepnout výběr řádku
+   [yellow]Ctrl+A[/]      Bulk: vybrat vše
+
+ [bold cyan]KANÁLY[/]
+   [yellow]Tab[/]/[yellow]Shift+Tab[/]   Přepnout kanál
+   [yellow]1[/] VŠE  [yellow]2[/] INFRA  [yellow]3[/] AGENT  [yellow]4[/] ROOT  [yellow]5[/] SEC
+
+ [bold cyan]ISSUE AKCE[/]
+   [yellow]i[/] Ignorovat         [yellow]d[/] Smazat
+   [yellow]f[/] AI Autofix        [yellow]a[/] Acknowledge / Un-ack
+   [yellow]s[/] Snooze (1/4/24/72h)
+
+ [bold cyan]BULK AKCE[/] (po výběru Space / Ctrl+A)
+   [yellow]I[/] Bulk Ignore       [yellow]D[/] Bulk Delete
+   [yellow]A[/] Bulk Acknowledge  [yellow]Esc[/] Zrušit výběr
+
+ [bold cyan]ZOBRAZENÍ[/]
+   [yellow]/[/] nebo [yellow]F2[/]  Filter (live)    [yellow]o[/] Přepnout sort
+   [yellow]c[/]           Toggle chat panel [yellow]p[/] Toggle akce panel
+   [yellow]r[/]/[yellow]F5[/]       Refresh
+
+ [bold cyan]MODALY / POHLEDY[/]
+   [yellow]l[/]  Log Viewer        [yellow]g[/] Správa agentů
+   [yellow]n[/]  AI Návrhy akcí    [yellow]t[/] Predikce & Trendy
+   [yellow]x[/]  AI Batch Souhrn   [yellow]z[/] AI Korelace
+
+ [bold cyan]PŘEHLEDY[/]
+   [yellow]u[/]  AI uživatelé      [yellow]R[/] Root audit
+   [yellow]h[/]  Zdraví flotily    [yellow]e[/] Incidenty
+   [yellow]b[/]  SLO / error budget
+   [yellow]v[/]  Zranitelnosti     [yellow]S[/] Security Center
+   [yellow]E[/]  Aegis (síťové sondy)
+
+ [yellow]F1[/]/[yellow]?[/] Nápověda   [yellow]q[/]/[yellow]F10[/] Ukončit
+"""
+
+HELP_TEXT_EN = """\
+ [bold cyan]NAVIGATION[/]
+   [yellow]↑↓[/]          Move in the issue table
+   [yellow]PgUp/PgDn[/]   Move fast
+   [yellow]Enter[/]       Issue detail (comments, actions)
+   [yellow]Space[/]       Bulk: toggle row selection
+   [yellow]Ctrl+A[/]      Bulk: select all
+
+ [bold cyan]CHANNELS[/]
+   [yellow]Tab[/]/[yellow]Shift+Tab[/]   Switch channel
+   [yellow]1[/] ALL  [yellow]2[/] INFRA  [yellow]3[/] AGENT  [yellow]4[/] ROOT  [yellow]5[/] SEC
+
+ [bold cyan]ISSUE ACTIONS[/]
+   [yellow]i[/] Ignore            [yellow]d[/] Delete
+   [yellow]f[/] AI Autofix        [yellow]a[/] Acknowledge / Un-ack
+   [yellow]s[/] Snooze (1/4/24/72h)
+
+ [bold cyan]BULK ACTIONS[/] (after selecting with Space / Ctrl+A)
+   [yellow]I[/] Bulk Ignore       [yellow]D[/] Bulk Delete
+   [yellow]A[/] Bulk Acknowledge  [yellow]Esc[/] Clear selection
+
+ [bold cyan]VIEW[/]
+   [yellow]/[/] or [yellow]F2[/]   Filter (live)    [yellow]o[/] Switch sort
+   [yellow]c[/]           Toggle chat panel [yellow]p[/] Toggle action panel
+   [yellow]r[/]/[yellow]F5[/]       Refresh
+
+ [bold cyan]WINDOWS[/]
+   [yellow]l[/]  Log viewer        [yellow]g[/] Agents
+   [yellow]n[/]  AI action proposals [yellow]t[/] Predictions & trends
+   [yellow]x[/]  AI batch summary  [yellow]z[/] AI correlation
+
+ [bold cyan]OVERVIEWS[/]
+   [yellow]u[/]  AI users          [yellow]R[/] Root audit
+   [yellow]h[/]  Fleet health      [yellow]e[/] Incidents
+   [yellow]b[/]  SLO / error budget
+   [yellow]v[/]  Vulnerabilities   [yellow]S[/] Security Center
+   [yellow]E[/]  Aegis (network sensors)
+
+ [yellow]F1[/]/[yellow]?[/] Help   [yellow]q[/]/[yellow]F10[/] Quit
+"""
+
+class HelpModal(ModalScreen):
+    DEFAULT_CSS = """
+    HelpModal { align: center middle; }
+    #hm-box {
+        width: 62; height: auto; max-height: 90%;
+        background: #0d0d0d; border: solid #4fc1ff; padding: 1 2;
+    }
+    #hm-title {
+        text-align: center; color: #4fc1ff; text-style: bold;
+        margin-bottom: 1; border-bottom: solid #333333;
+    }
+    """
+    BINDINGS = [Binding("escape,f1,q", "dismiss", show=False)]
+
+    def compose(self):
+        with Vertical(id="hm-box"):
+            yield Static(tr(f"[bold]SENTINEL TUI {VERSION} — HELP[/]", f"[bold]SENTINEL TUI {VERSION} — NÁPOVĚDA[/]"), id="hm-title")
+            yield Static(tr(HELP_TEXT_EN, HELP_TEXT))
+            yield Static(tr("[dim]Press Esc or ? to close[/]", "[dim]Stiskněte Esc nebo ? pro zavření[/]"), id="hm-close")
+
+    def on_key(self, event):
+        self.dismiss()
+
+
+# ── Issue Detail modal ─────────────────────────────────────────────────────────
+class IssueDetailModal(ModalScreen):
+    DEFAULT_CSS = """
+    IssueDetailModal { align: center middle; }
+    #idm-box {
+        width: 92; max-width: 98%; max-height: 90%;
+        background: #0d0d0d; border: solid #4fc1ff; layout: vertical;
+    }
+    #idm-title {
+        height: 1; background: #003d7a; color: #ffffff;
+        padding: 0 1; text-style: bold;
+    }
+    #idm-body {
+        height: auto; max-height: 14; padding: 1 2;
+        background: #050505;
+    }
+    #idm-comments-hdr {
+        height: 1; background: #1a1a2e; color: #4fc1ff;
+        padding: 0 1; text-style: bold;
+    }
+    #idm-comments {
+        height: 8; background: #000000; color: #cccccc;
+    }
+    #idm-input {
+        height: 1; background: #111111; color: #4fc1ff;
+        border: none; padding: 0 1;
+    }
+    #idm-keys {
+        height: 1; background: #1a1a1a; color: #888888; padding: 0 1;
+    }
+    """
+    BINDINGS = [
+        Binding("escape", "dismiss_modal", show=False),
+        Binding("i", "do_ignore",  "Ignorovat"),
+        Binding("d", "do_delete",  "Smazat"),
+        Binding("f", "do_autofix", "Autofix"),
+        Binding("a", "do_ack",     "Ack"),
+        Binding("s", "do_snooze",  "Snooze"),
+    ]
+
+    def __init__(self, meta, issue, api):
+        super().__init__()
+        self.meta  = meta
+        self.issue = issue
+        self.api   = api
+
+    def compose(self):
+        with Vertical(id="idm-box"):
+            yield Static("", id="idm-title")
+            with ScrollableContainer(id="idm-body"):
+                yield Static("", id="idm-body-text")
+            yield Static(tr("[bold cyan]COMMENTS[/]  — Enter: add a comment", "[bold cyan]KOMENTÁŘE[/]  — Enter: přidat komentář"), id="idm-comments-hdr")
+            yield Log(id="idm-comments")
+            yield Input(placeholder=tr("Add a comment or an AI command...", "Přidat komentář nebo příkaz AI..."), id="idm-input")
+            yield Static("", id="idm-keys")
+
+    async def on_mount(self):
+        i      = self.issue
+        ts     = (i.get("last_seen") or "N/A").replace("T", " ").split(".")[0]
+        first  = (i.get("first_seen") or "N/A").replace("T", " ").split(".")[0]
+        sev    = (i.get("severity") or "WARN").upper()
+        ch     = channel_of(i)
+        host   = i.get("host", "?")
+        plugin = i.get("plugin_name") or i.get("channel_type") or "?"
+        msg    = i.get("text") or i.get("last_line", "")
+        occ    = i.get("occurrence_count", 1) or 1
+        ack_by = i.get("acknowledged_by", "")
+        assigned = i.get("assigned_to", "")
+
+        self.query_one("#idm-title", Static).update(
+            f"[bold]DETAIL:[/] {_esc(host)}  \\[SEV: {_esc(sev)}]  \\[CH: {_esc(ch)}]"
+        )
+        lines = [
+            f"[bold]Host:[/]        {_esc(host)}",
+            f"[bold]Plugin:[/]      {_esc(plugin)}",
+            tr(f"[bold]Channel:[/]     {_esc(ch)}", f"[bold]Kanál:[/]       {_esc(ch)}"),
+            tr(f"[bold]Severity:[/]    {_esc(sev)}", f"[bold]Závažnost:[/]   {_esc(sev)}"),
+            f"[bold]Naposledy:[/]   {_esc(ts)}",
+            tr(f"[bold]First seen:[/]  {_esc(first)}", f"[bold]Poprvé:[/]      {_esc(first)}"),
+            tr(f"[bold]Occurrences:[/] ×{_esc(occ)}", f"[bold]Výskyty:[/]     ×{_esc(occ)}"),
+        ]
+        if ack_by:
+            lines.append(f"[bold #40c057]ACK by:[/]      {_esc(ack_by)}")
+        if assigned:
+            lines.append(tr(f"[bold]Assigned:[/]    {_esc(assigned)}", f"[bold]Přiřazeno:[/]   {_esc(assigned)}"))
+        lines.append(tr(f"\n[bold]Message:[/]\n[dim]{_esc(msg)}[/]", f"\n[bold]Zpráva:[/]\n[dim]{_esc(msg)}[/]"))
+        self.query_one("#idm-body-text", Static).update("\n".join(lines))
+        self.query_one("#idm-keys", Static).update(
+            tr("[bold](i)[/]Ignore  [bold](d)[/]Delete  [bold](f)[/]Autofix  "
+               "[bold](a)[/]Ack  [bold](s)[/]Snooze  [bold]Esc[/]:Close",
+               "[bold](i)[/]Ignorovat  [bold](d)[/]Smazat  [bold](f)[/]Autofix  "
+               "[bold](a)[/]Potvrdit  [bold](s)[/]Odložit  [bold]Esc[/]:Zavřít")
+        )
+        await self._load_comments()
+
+    async def _load_comments(self):
+        log = self.query_one("#idm-comments", Log)
+        log.clear()
+        key = self.meta.get("key", "")
+        if not key:
+            return
+        comments = await self.api.get_issue_comments(kb64(key))
+        if not comments:
+            log.write(tr("[dim]No comments.[/]", "[dim]Žádné komentáře.[/]"))
+        else:
+            for c in comments:
+                ts = (c.get("created_at", "") or "").replace("T", " ").split(".")[0]
+                log.write(f"[bold]{c.get('username','?')}[/] [{ts}]: {c.get('text','')}")
+
+    async def on_input_submitted(self, event):
+        text = event.value.strip()
+        if not text:
+            return
+        event.input.value = ""
+        key = self.meta.get("key", "")
+        if key:
+            ok = await self.api.add_issue_comment(kb64(key), text)
+            if ok:
+                await self._load_comments()
+
+    def action_dismiss_modal(self):
+        self.dismiss(None)
+
+    async def action_do_ignore(self):
+        key = self.meta.get("key", "")
+        if key:
+            await self.api.ignore_issue(kb64(key))
+        self.dismiss("refresh")
+
+    async def action_do_delete(self):
+        key = self.meta.get("key", "")
+        if key:
+            await self.api.delete_issue(kb64(key))
+        self.dismiss("refresh")
+
+    async def action_do_ack(self):
+        key = self.meta.get("key", "")
+        if key:
+            if self.meta.get("acked"):
+                await self.api.unacknowledge_issue(kb64(key))
+            else:
+                await self.api.acknowledge_issue(kb64(key))
+        self.dismiss("refresh")
+
+    async def action_do_autofix(self):
+        log = self.query_one("#idm-comments", Log)
+        log.write("[dim]AI Autofix request...[/]")
+        payload = f"{self.meta.get('host','?')}: {self.meta.get('message','')}"
+        reply   = await self.api.chat(f"autofix_text {base64.b64encode(payload.encode()).decode()}")
+        log.write(f"[bold #a855f7]Autofix:[/] {reply}")
+
+    def action_do_snooze(self):
+        self.dismiss("snooze")
+
+
+# ── Snooze modal ───────────────────────────────────────────────────────────────
+class SnoozeModal(ModalScreen):
+    DEFAULT_CSS = """
+    SnoozeModal { align: center middle; }
+    #sm-box {
+        width: 52; height: auto;
+        background: #0d0d0d; border: solid #fcc419; padding: 1 2;
+    }
+    #sm-title { text-align: center; color: #fcc419; text-style: bold; margin-bottom: 1; }
+    #sm-btns  { height: 3; align: center middle; margin-top: 1; }
+    .sm-btn   { min-width: 9; margin: 0 1; }
+    """
+    BINDINGS = [Binding("escape", "dismiss", show=False)]
+
+    def __init__(self, meta):
+        super().__init__()
+        self.meta = meta
+
+    def compose(self):
+        with Vertical(id="sm-box"):
+            yield Static(f"[bold]SNOOZE:[/] {_esc(self.meta.get('host','?'))}", id="sm-title")
+            yield Static(tr("Choose how long to snooze:", "Vyberte dobu odložení:"), id="sm-label")
+            with Horizontal(id="sm-btns"):
+                yield Button("1h",     id="sm-1",  classes="sm-btn")
+                yield Button("4h",     id="sm-4",  classes="sm-btn")
+                yield Button("24h",    id="sm-24", classes="sm-btn")
+                yield Button("72h",    id="sm-72", classes="sm-btn")
+                yield Button(tr("Cancel", "Zrušit"), id="sm-x",  classes="sm-btn")
+
+    def on_button_pressed(self, event):
+        h = {"sm-1": 1, "sm-4": 4, "sm-24": 24, "sm-72": 72}
+        self.dismiss(h.get(event.button.id))
+
+
+# ── Log Viewer modal ───────────────────────────────────────────────────────────
+class LogViewerModal(ModalScreen):
+    DEFAULT_CSS = """
+    LogViewerModal { align: center middle; }
+    #lv-box {
+        width: 99%; height: 92%;
+        background: #0d0d0d; border: solid #333333; layout: vertical;
+    }
+    #lv-title {
+        height: 1; background: #003d7a; color: #ffffff;
+        padding: 0 1; text-style: bold;
+    }
+    #lv-split { height: 1fr; layout: horizontal; }
+    #lv-files {
+        width: 32; border-right: solid #444444;
+        background: #050505;
+    }
+    #lv-files > .datatable--header {
+        background: #003d7a; color: #4fc1ff; text-style: bold;
+    }
+    #lv-files > .datatable--cursor {
+        background: #fcc419; color: #000000; text-style: bold;
+    }
+    #lv-right { width: 1fr; layout: vertical; }
+    #lv-toolbar {
+        height: 1; background: #111111;
+        layout: horizontal; padding: 0 1;
+    }
+    #lv-search {
+        width: 1fr; height: 1; background: #111111;
+        color: #4fc1ff; border: none; padding: 0 1;
+    }
+    #lv-stat {
+        width: 18; color: #888888;
+        content-align: right middle; padding: 0 1;
+    }
+    #lv-content { height: 1fr; background: #000000; color: #cccccc; }
+    #lv-footer  {
+        height: 1; background: #1a1a1a; color: #888888; padding: 0 1;
+    }
+    """
+    BINDINGS = [
+        Binding("escape", "dismiss", show=False),
+        Binding("r",      "reload",  "Reload"),
+        Binding("enter",  "open_sel", tr("Open", "Otevřít")),
+    ]
+
+    def __init__(self, api):
+        super().__init__()
+        self.api     = api
+        self._files  = []
+        self._sel    = None
+        self._filter = ""
+
+    def compose(self):
+        with Vertical(id="lv-box"):
+            yield Static(
+                tr("[bold]LOG VIEWER[/]  ↑↓:file  Enter:open  Filter:search  R:reload  Esc:close",
+                   "[bold]PROHLÍŽEČ LOGŮ[/]  ↑↓:soubor  Enter:otevřít  Filtr:hledat  R:obnovit  Esc:zavřít"),
+                id="lv-title",
+            )
+            with Horizontal(id="lv-split"):
+                yield SafeTable(id="lv-files", cursor_type="row", show_header=True)
+                with Vertical(id="lv-right"):
+                    with Horizontal(id="lv-toolbar"):
+                        yield Input(placeholder=tr("Filter lines...", "Filtr řádků obsahu..."), id="lv-search")
+                        yield Static("", id="lv-stat")
+                    yield Log(id="lv-content")
+            yield Static(
+                tr("[bold]↑↓[/]:select file  [bold]Enter[/]:open  [bold]Tab[/]:switch panel  [bold]R[/]:reload  [bold]Esc[/]:close",
+                   "[bold]↑↓[/]:výběr souboru  [bold]Enter[/]:otevřít  [bold]Tab[/]:přepnout panel  [bold]R[/]:obnovit  [bold]Esc[/]:zavřít"),
+                id="lv-footer",
+            )
+
+    async def on_mount(self):
+        t = self.query_one("#lv-files", DataTable)
+        t.add_columns("SOUBOR", "VELIKOST", "DATUM")
+        await self._load_files()
+
+    async def _load_files(self):
+        t = self.query_one("#lv-files", DataTable)
+        t.clear()
+        self._files = await self.api.get_log_list()
+        if not self._files:
+            return
+        for f in self._files:
+            name  = f.get("name", "?")
+            size  = f.get("size", "") or ""
+            mtime = (f.get("mtime", "") or "")[:16]
+            t.add_row(name, size, mtime)
+        t.focus()
+
+    async def _load_content(self, filename):
+        self._sel = filename
+        log  = self.query_one("#lv-content", Log)
+        stat = self.query_one("#lv-stat", Static)
+        log.clear()
+        stat.update(tr("Loading...", "Načítám..."))
+        content = await self.api.get_log_content(filename)
+        if not content:
+            log.write(tr("[red]Load error or empty file[/]", "[red]Chyba načítání nebo prázdný soubor[/]"))
+            stat.update("Chyba")
+            return
+        lines = content.splitlines()
+        filt  = self._filter.lower()
+        shown = 0
+        for line in lines[-2000:]:
+            if not filt or filt in line.lower():
+                log.write(line)
+                shown += 1
+        stat.update(tr(f"{shown}/{len(lines)} lines", f"{shown}/{len(lines)} ř."))
+
+    async def action_open_sel(self):
+        t   = self.query_one("#lv-files", DataTable)
+        idx = t.cursor_row
+        if 0 <= idx < len(self._files):
+            await self._load_content(self._files[idx]["name"])
+
+    async def action_reload(self):
+        if self._sel:
+            await self._load_content(self._sel)
+        else:
+            await self._load_files()
+
+    async def on_input_changed(self, event):
+        if event.input.id == "lv-search":
+            self._filter = event.value
+            if self._sel:
+                await self._load_content(self._sel)
+
+
+# ── Agent Manager modal ────────────────────────────────────────────────────────
+class AgentManagerModal(ModalScreen):
+    DEFAULT_CSS = """
+    AgentManagerModal { align: center middle; }
+    #am-box {
+        width: 97%; height: 88%;
+        background: #0d0d0d; border: solid #107c10; layout: vertical;
+    }
+    #am-title {
+        height: 1; background: #0a3d0a; color: #ffffff;
+        padding: 0 1; text-style: bold;
+    }
+    #am-table {
+        height: 1fr; background: #000000; color: #dddddd;
+    }
+    #am-table > .datatable--header {
+        background: #0a3d0a; color: #4ade80; text-style: bold;
+    }
+    #am-table > .datatable--cursor {
+        background: #107c10; color: #ffffff;
+    }
+    #am-footer {
+        height: 1; background: #1a1a1a; color: #888888; padding: 0 1;
+    }
+    """
+    BINDINGS = [
+        Binding("escape", "dismiss", show=False),
+        Binding("r", "reload", "Reload"),
+    ]
+
+    def __init__(self, api):
+        super().__init__()
+        self.api = api
+
+    def compose(self):
+        with Vertical(id="am-box"):
+            yield Static(tr("[bold]AGENTS[/]  R:reload  Esc:close", "[bold]SPRÁVA AGENTŮ[/]  R:obnovit  Esc:zavřít"), id="am-title")
+            yield SafeTable(id="am-table", cursor_type="row")
+            yield Static("", id="am-footer")
+
+    async def on_mount(self):
+        t = self.query_one("#am-table", DataTable)
+        t.add_columns(*tr(("HOSTNAME", "STATUS", "LAST HB", "ISSUES", "VERSION"),
+                          ("HOSTNAME", "STAV", "POSLEDNÍ HB", "NÁLEZY", "VERZE")))
+        await self._load()
+        t.focus()
+
+    async def _load(self):
+        t      = self.query_one("#am-table", DataTable)
+        footer = self.query_one("#am-footer", Static)
+        t.clear()
+        agents = await self.api.get_agents()
+        if not agents:
+            footer.update(tr("[dim]No agents registered[/]", "[dim]Žádní agenti registrováni[/]"))
+            return
+        online = 0
+        for a in agents:
+            host    = a.get("hostname", "?")
+            status  = (a.get("status") or "unknown").upper()
+            hb      = (a.get("last_heartbeat") or "N/A").replace("T", " ").split(".")[0]
+            issues  = str(a.get("issue_count", 0))
+            ver     = a.get("agent_version", "?") or "?"
+            st = Text(f" {status[:7]} ")
+            if status == "ONLINE":
+                st.stylize("bold white on #107c10"); online += 1
+            elif status == "OFFLINE":
+                st.stylize("bold white on #c50f1f")
+            else:
+                st.stylize("bold black on #555555")
+            t.add_row(host, st, hb, issues, ver)
+        footer.update(
+            f"Celkem: [bold]{len(agents)}[/]  "
+            f"Online: [bold #40c057]{online}[/]  "
+            f"Offline: [bold #c50f1f]{len(agents)-online}[/]"
+        )
+
+    async def action_reload(self):
+        await self._load()
+
+
+# ── Confirmation of an action ──────────────────────────────────────────────────
+class ConfirmActionModal(ModalScreen):
+    """The whole command before it runs. Only "y" or the Run button runs it; Enter lands on Cancel."""
+
+    DEFAULT_CSS = """
+    ConfirmActionModal { align: center middle; }
+    #ca-box {
+        width: 92; max-width: 98%; height: auto; max-height: 90%;
+        background: #0d0d0d; border: solid #c50f1f; padding: 1 2;
+    }
+    #ca-scroll { height: auto; max-height: 20; background: #050505; margin: 1 0; }
+    #ca-btns { height: 3; align: center middle; }
+    .ca-btn  { margin: 0 2; }
+    """
+    BINDINGS = [
+        Binding("y", "answer(True)", show=False),
+        Binding("n,escape", "answer(False)", show=False),
+    ]
+
+    def __init__(self, action):
+        super().__init__()
+        self.action = action
+
+    def compose(self):
+        a = self.action
+        with Vertical(id="ca-box"):
+            yield Static(Text(f"{a.get('node', '?')}   " + tr("risk", "riziko") + f" {a.get('risk_score', 0)}", style="bold"))
+            yield Static(Text(str(a.get("reason") or ""), style="dim"))
+            with ScrollableContainer(id="ca-scroll"):
+                yield Static(Text(str(a.get("command") or "")), id="ca-command")
+            if a.get("hidden"):
+                yield Static(Text(tr("The command contains hidden control characters. It cannot be run from here.",
+                                     "Příkaz obsahuje skryté řídicí znaky. Odsud ho spustit nelze."), style="bold red"))
+            with Horizontal(id="ca-btns"):
+                yield Button(tr("Run (y)", "Spustit (y)"), id="ca-run", classes="ca-btn", variant="error",
+                             disabled=bool(a.get("hidden")))
+                yield Button(tr("Cancel (Esc)", "Zrušit (Esc)"), id="ca-cancel", classes="ca-btn")
+
+    def on_mount(self):
+        self.query_one("#ca-cancel", Button).focus()
+
+    def action_answer(self, yes):
+        self.dismiss(bool(yes) and not self.action.get("hidden"))
+
+    def on_button_pressed(self, event):
+        self.action_answer(event.button.id == "ca-run")
+
+
+# ── Pending Actions modal ──────────────────────────────────────────────────────
+class PendingActionsModal(ModalScreen):
+    DEFAULT_CSS = """
+    PendingActionsModal { align: center middle; }
+    #pa-box {
+        width: 97%; height: 88%;
+        background: #0d0d0d; border: solid #a855f7; layout: vertical;
+    }
+    #pa-title {
+        height: 1; background: #3b0764; color: #ffffff;
+        padding: 0 1; text-style: bold;
+    }
+    #pa-table {
+        height: 1fr; background: #000000; color: #dddddd;
+    }
+    #pa-table > .datatable--header {
+        background: #3b0764; color: #d8b4fe; text-style: bold;
+    }
+    #pa-table > .datatable--cursor {
+        background: #6b21a8; color: #ffffff;
+    }
+    #pa-footer {
+        height: 1; background: #1a1a1a; color: #888888; padding: 0 1;
+    }
+    """
+    BINDINGS = [
+        Binding("escape", "dismiss", show=False),
+        Binding("r", "reload",   "Reload"),
+        Binding("e", "do_exec",  "Execute"),
+        Binding("x", "do_reject","Reject"),
+    ]
+
+    def __init__(self, api):
+        super().__init__()
+        self.api      = api
+        self._actions = []
+
+    def compose(self):
+        with Vertical(id="pa-box"):
+            yield Static(
+                tr("[bold]AI ACTION PROPOSALS[/]  e:Execute  x:Reject  r:Reload  Esc:close",
+                   "[bold]AI NÁVRHY AKCÍ[/]  e:Spustit  x:Zamítnout  r:Obnovit  Esc:zavřít"),
+                id="pa-title",
+            )
+            yield SafeTable(id="pa-table", cursor_type="row")
+            yield Static("", id="pa-footer")
+
+    async def on_mount(self):
+        t = self.query_one("#pa-table", DataTable)
+        t.add_columns(*tr(("#", "NODE", "COMMAND", "RISK", "REASON"), ("#", "STROJ", "PŘÍKAZ", "RIZIKO", "DŮVOD")))
+        await self._load()
+        t.focus()
+
+    async def _load(self):
+        t      = self.query_one("#pa-table", DataTable)
+        footer = self.query_one("#pa-footer", Static)
+        t.clear()
+        self._actions = await self.api.get_pending_actions()
+        if not self._actions:
+            footer.update(tr("[dim #40c057]No pending AI action proposals[/]", "[dim #40c057]Žádné čekající AI návrhy akcí[/]"))
+            return
+        for idx, a in enumerate(self._actions):
+            node   = a.get("node", "?")
+            cmd    = (a.get("command") or "?")[:55]
+            risk   = a.get("risk_score", 0)
+            reason = (a.get("reason") or "")[:45]
+            rt = Text(f" {risk:3d} ")
+            if risk >= 70:   rt.stylize("bold white on #c50f1f")
+            elif risk >= 40: rt.stylize("bold black on #fcc419")
+            else:            rt.stylize("bold white on #107c10")
+            t.add_row(str(idx + 1), node, cmd, rt, reason)
+        footer.update(
+            tr(f"{len(self._actions)} pending  |  [bold](e)[/]Execute  [bold](x)[/]Reject  [bold](r)[/]Reload",
+               f"{len(self._actions)} čekajících  |  [bold](e)[/]Spustit  [bold](x)[/]Zamítnout  [bold](r)[/]Obnovit")
+        )
+
+    async def action_reload(self):
+        await self._load()
+
+    async def action_do_exec(self):
+        t = self.query_one("#pa-table", DataTable)
+        idx = t.cursor_row
+        if not 0 <= idx < len(self._actions) or self._actions[idx].get("id") is None:
+            return
+        a = self._actions[idx]
+
+        def answered(yes):
+            if yes:
+                self.run_worker(self._execute(idx, a))
+
+        self.app.push_screen(ConfirmActionModal(a), callback=answered)
+
+    async def _execute(self, idx, a):
+        footer = self.query_one("#pa-footer", Static)
+        footer.update(tr(f"[yellow]Running #{idx+1}...[/]", f"[yellow]Spouštím #{idx+1}...[/]"))
+        res = await self.api.execute_action(a.get("id"), a.get("node", ""), a.get("command", ""))
+        status = _esc(res.get("status", "?"))
+        footer.update(tr(f"[bold #40c057]Result: {status}[/]", f"[bold #40c057]Výsledek: {status}[/]"))
+        await self._load()
+
+    async def action_do_reject(self):
+        t = self.query_one("#pa-table", DataTable)
+        idx = t.cursor_row
+        if 0 <= idx < len(self._actions):
+            aid = self._actions[idx].get("id")
+            if aid is not None:
+                await self.api.reject_action(aid)
+                await self._load()
+
+    async def on_data_table_row_selected(self, event):
+        await self.action_do_exec()
+
+
+# ── Predictions modal ──────────────────────────────────────────────────────────
+class PredictionsModal(ModalScreen):
+    DEFAULT_CSS = """
+    PredictionsModal { align: center middle; }
+    #pm-box {
+        width: 85%; height: 82%;
+        background: #0d0d0d; border: solid #fcc419; layout: vertical;
+    }
+    #pm-title {
+        height: 1; background: #4a3500; color: #fcc419;
+        padding: 0 1; text-style: bold;
+    }
+    #pm-scroll { height: 1fr; background: #000000; }
+    #pm-body   { padding: 1 2; color: #cccccc; }
+    #pm-footer {
+        height: 1; background: #1a1a1a; color: #888888; padding: 0 1;
+    }
+    """
+    BINDINGS = [
+        Binding("escape", "dismiss", show=False),
+        Binding("r", "reload", "Reload"),
+    ]
+
+    def __init__(self, api):
+        super().__init__()
+        self.api = api
+
+    def compose(self):
+        with Vertical(id="pm-box"):
+            yield Static(tr("[bold]PREDICTIONS & TRENDS (AI, 7 days)[/]  r:reload  Esc:close", "[bold]PREDIKCE & TRENDY (AI, 7 dní)[/]  r:obnovit  Esc:zavřít"), id="pm-title")
+            with ScrollableContainer(id="pm-scroll"):
+                yield Static(tr("[dim]Loading...[/]", "[dim]Načítám...[/]"), id="pm-body")
+            yield Static("", id="pm-footer")
+
+    async def on_mount(self):
+        await self._load()
+
+    async def _load(self):
+        body   = self.query_one("#pm-body", Static)
+        footer = self.query_one("#pm-footer", Static)
+        footer.update(tr("[dim]Loading the AI trend report...[/]", "[dim]Načítám AI trend report...[/]"))
+        report = await self.api.ai_trend_report(7)
+        body.update(Text(str(report)))      # AI text about monitored machines: never markup
+        footer.update(tr("[dim]AI trend report (7 days)  |  r:Reload  Esc:Close[/]", "[dim]AI trend report (7 dní)  |  r:Obnovit  Esc:Zavřít[/]"))
+
+    async def action_reload(self):
+        await self._load()
+
+
+
+class _TableModal(ModalScreen):
+    """Spolecny zaklad tabulkovych prehledu — ramec, nacteni, reload, Esc."""
+
+    TITLE_TEXT = ""
+    COLUMNS    = ()
+
+    # Textual reads DEFAULT_CSS from the CLASS, not the instance: as a @property
+    # a property object would arrive and the parser fails on 'has no attribute
+    # splitlines'. Subclasses set colours in their own DEFAULT_CSS; Textual
+    # merges them along the MRO, so the subclass rule wins over this default.
+    DEFAULT_CSS = """
+    _TableModal { align: center middle; }
+    #tm-box {
+        width: 97%; height: 88%;
+        background: #0d0d0d; border: solid #107c10; layout: vertical;
+    }
+    #tm-title {
+        height: 1; background: #0a3d0a; color: #ffffff;
+        padding: 0 1; text-style: bold;
+    }
+    #tm-table { height: 1fr; background: #000000; color: #dddddd; }
+    #tm-table > .datatable--header {
+        background: #0a3d0a; color: #4ade80; text-style: bold;
+    }
+    #tm-table > .datatable--cursor { background: #107c10; color: #ffffff; }
+    #tm-footer { height: 1; background: #1a1a1a; color: #888888; padding: 0 1; }
+    """
+
+    BINDINGS = [
+        Binding("escape", "dismiss", show=False),
+        Binding("r", "reload", "Reload"),
+    ]
+
+    def __init__(self, api):
+        super().__init__()
+        self.api = api
+
+    def compose(self):
+        with Vertical(id="tm-box"):
+            yield Static(f"[bold]{self.TITLE_TEXT}[/]  " + tr("r:reload  Esc:close", "r:obnovit  Esc:zavřít"), id="tm-title")
+            yield SafeTable(id="tm-table", zebra_stripes=True)
+            yield Static("", id="tm-footer")
+
+    async def on_mount(self):
+        t = self.query_one("#tm-table", DataTable)
+        t.cursor_type = "row"
+        t.add_columns(*self.COLUMNS)
+        await self._load()
+
+    async def _load(self):
+        table  = self.query_one("#tm-table", DataTable)
+        footer = self.query_one("#tm-footer", Static)
+        footer.update(tr("[dim]Loading...[/]", "[dim]Načítám...[/]"))
+        table.clear()
+        try:
+            summary = await self.fill(table)
+        except Exception as e:
+            footer.update(f"[red]Chyba: {_esc(e)}[/]")
+            return
+        footer.update(summary or tr("[dim]r:Reload  Esc:Close[/]", "[dim]r:Obnovit  Esc:Zavřít[/]"))
+
+    async def fill(self, table):
+        raise NotImplementedError
+
+    async def action_reload(self):
+        await self._load()
+
+
+class AiSessionsModal(_TableModal):
+    """Kdo na strojich pousti jake AI (Sentinel v2026.10.003+)."""
+
+    DEFAULT_CSS = """
+    AiSessionsModal #tm-box { border: solid #0e7490; }
+    AiSessionsModal #tm-title { background: #083344; }
+    AiSessionsModal #tm-table > .datatable--header { background: #083344; }
+    AiSessionsModal #tm-table > .datatable--cursor { background: #0e7490; }
+    """
+    TITLE_TEXT = tr("AI USERS — captured sessions", "AI UŽIVATELÉ — zachycená sezení")
+    COLUMNS    = tr(("", "User", "Tool", "Host", "Model", "Running", "PID", "Directory"),
+                    ("", "Uživatel", "Nástroj", "Stroj", "Model", "Běží", "PID", "Adresář"))
+
+    async def fill(self, table):
+        rows = await self.api.get_ai_sessions()
+        rows.sort(key=lambda r: (not r.get("is_active"), r.get("tool") or "", r.get("user") or ""))
+        tools = {}
+        for r in rows:
+            act = bool(r.get("is_active"))
+            tools[r.get("tool") or "?"] = tools.get(r.get("tool") or "?", 0) + (1 if act else 0)
+            table.add_row(
+                Text("●", style="green") if act else Text("○", style="grey50"),
+                r.get("user") or "?",
+                r.get("tool") or "?",
+                r.get("host") or "?",
+                (r.get("model") or "-").split("=")[-1][:22],
+                _age(r.get("started_at"), None if act else (r.get("ended_at") or r.get("last_seen"))),
+                str(r.get("pid") or "-"),
+                (r.get("cwd") or "-")[:34],
+            )
+        active = sum(1 for r in rows if r.get("is_active"))
+        top = "  ".join(f"{t}:{n}" for t, n in sorted(tools.items(), key=lambda x: -x[1]) if n)
+        return tr(f"[dim]{active} running / {len(rows)} total   {top}[/]", f"[dim]{active} běží / {len(rows)} celkem   {top}[/]")
+
+
+class VulnsModal(_TableModal):
+    """Known vulnerabilities per machine (from the package inventory), worst first."""
+
+    DEFAULT_CSS = """
+    VulnsModal #tm-box { border: solid #b91c1c; }
+    VulnsModal #tm-title { background: #450a0a; }
+    VulnsModal #tm-table > .datatable--header { background: #450a0a; }
+    VulnsModal #tm-table > .datatable--cursor { background: #b91c1c; }
+    """
+    TITLE_TEXT = tr("VULNERABILITIES — per machine", "ZRANITELNOSTI — podle strojů")
+    COLUMNS    = tr(("Machine", "OS", "Crit", "High", "Med", "Low", "KEV", "Fixable", "Packages"),
+                    ("Stroj", "OS", "Krit", "Vys", "Střed", "Nízká", "KEV", "Lze opravit", "Balíčky"))
+
+    async def fill(self, table):
+        d = await self.api.get_vulns()
+        if d is None:
+            return "[red]" + tr("Cannot load: ", "Nelze načíst: ") + _esc(self.api.last_error or "?") + "[/]"
+        hosts = d.get("hosts") or []
+        hosts.sort(key=lambda h: (bool(h.get("no_inventory")), -(h.get("severity") or {}).get("critical", 0),
+                                  -(h.get("severity") or {}).get("high", 0), h.get("host") or ""))
+        tot = {"critical": 0, "kev": 0, "fixable": 0}
+        for h in hosts:
+            sv = h.get("severity") or {}
+            if h.get("no_inventory"):
+                table.add_row(h.get("host") or "?", (h.get("os_name") or "-")[:22],
+                              Text(tr("no package list sent", "seznam balíčků nepřišel"), style="grey50"), "", "", "", "", "", "")
+                continue
+            tot["critical"] += sv.get("critical", 0); tot["kev"] += h.get("kev", 0); tot["fixable"] += h.get("fixable", 0)
+            table.add_row(h.get("host") or "?", (h.get("os_name") or "-")[:22],
+                          _sev_cell(sv.get("critical"), "bold red"), _sev_cell(sv.get("high"), "red"),
+                          _sev_cell(sv.get("medium"), "yellow"), _sev_cell(sv.get("low"), "cyan"),
+                          _sev_cell(h.get("kev"), "bold magenta"), _sev_cell(h.get("fixable"), "green"),
+                          str(h.get("packages") or "-"))
+        return tr(f"[dim]{len(hosts)} machines  critical {tot['critical']}  KEV {tot['kev']}  fixable {tot['fixable']}[/]",
+                  f"[dim]{len(hosts)} strojů  kritických {tot['critical']}  KEV {tot['kev']}  lze opravit {tot['fixable']}[/]")
+
+
+class SecurityCenterModal(_TableModal):
+    """Security posture per machine: risk score and the weak spots."""
+
+    DEFAULT_CSS = """
+    SecurityCenterModal #tm-box { border: solid #7c3aed; }
+    SecurityCenterModal #tm-title { background: #2e1065; }
+    SecurityCenterModal #tm-table > .datatable--header { background: #2e1065; }
+    SecurityCenterModal #tm-table > .datatable--cursor { background: #7c3aed; }
+    """
+    TITLE_TEXT = tr("SECURITY CENTER — posture per machine", "SECURITY CENTER — stav strojů")
+    COLUMNS    = tr(("Machine", "Cluster", "Level", "Score", "Crit CVE", "KEV", "Firewall", "Reboot", "Weak spots"),
+                    ("Stroj", "Cluster", "Úroveň", "Skóre", "Krit. CVE", "KEV", "Firewall", "Restart", "Slabá místa"))
+    LEVEL_STYLE = {"high": "bold red", "medium": "yellow", "low": "cyan", "ok": "green"}
+
+    async def fill(self, table):
+        d = await self.api.get_security_center()
+        if d is None:
+            return "[red]" + tr("Cannot load: ", "Nelze načíst: ") + _esc(self.api.last_error or "?") + "[/]"
+        for h in d.get("hosts") or []:
+            lv = h.get("level") or "ok"
+            v = h.get("vulns") or {}
+            table.add_row(h.get("host") or "?", h.get("cluster") or "-", Text(lv.upper(), style=self.LEVEL_STYLE.get(lv, "")),
+                          str(h.get("score", "")), _sev_cell(v.get("critical"), "bold red"), _sev_cell(v.get("kev"), "bold magenta"),
+                          str(h.get("firewall") or "-")[:10], Text(tr("yes", "ano"), style="yellow") if h.get("reboot_required") else "·",
+                          ", ".join(h.get("flags") or [])[:48] or "-")
+        lv = d.get("levels") or {}
+        return tr(f"[dim]{d.get('total', 0)} machines  high {lv.get('high', 0)}  medium {lv.get('medium', 0)}  low {lv.get('low', 0)}  ok {lv.get('ok', 0)}[/]",
+                  f"[dim]{d.get('total', 0)} strojů  vysoké {lv.get('high', 0)}  střední {lv.get('medium', 0)}  nízké {lv.get('low', 0)}  v pořádku {lv.get('ok', 0)}[/]")
+
+
+class AegisModal(_TableModal):
+    """Network sensors (Aegis): are they alive, is Suricata running, what is blocked on the bridge."""
+
+    DEFAULT_CSS = """
+    AegisModal #tm-box { border: solid #2563eb; }
+    AegisModal #tm-title { background: #172554; }
+    AegisModal #tm-table > .datatable--header { background: #172554; }
+    AegisModal #tm-table > .datatable--cursor { background: #2563eb; }
+    """
+    TITLE_TEXT = tr("AEGIS — network sensors", "AEGIS — síťové sondy")
+    COLUMNS    = tr(("", "Sensor", "Version", "Seen", "Suricata", "Rules", "Blocks", "Skipped", "Block error"),
+                    ("", "Sonda", "Verze", "Naposledy", "Suricata", "Pravidla", "Blokace", "Přeskočeno", "Chyba blokace"))
+
+    async def fill(self, table):
+        d = await self.api.get_aegis()
+        if d is None:
+            return "[red]" + tr("Cannot load: ", "Nelze načíst: ") + _esc(self.api.last_error or "?") + "[/]"
+        sensors = d.get("sensors") or []
+        for x in sensors:
+            st = x.get("status") or {}
+            bl = st.get("blocklist") or {}
+            on = bool(x.get("online"))
+            table.add_row(
+                Text("●", style="green") if on else Text("○", style="red"),
+                x.get("host") or "?", x.get("version") or "-",
+                _age(x.get("last_seen")) if x.get("last_seen") else "-",
+                Text(str(st.get("suricata") or "?"), style="green" if st.get("suricata") == "active" else "red"),
+                str((x.get("suricata") or {}).get("rules_loaded") or "-"),
+                str(bl.get("count", "-")) if bl.get("enabled") else tr("off", "vyp"),
+                str(len(bl.get("skipped") or [])) or "0", (bl.get("error") or "")[:40])
+        up = sum(1 for x in sensors if x.get("online"))
+        return tr(f"[dim]{up} of {len(sensors)} sensors online[/]", f"[dim]{up} z {len(sensors)} sond online[/]")
+
+
+class RootAuditModal(_TableModal):
+    """Aktivni a historicke root relace."""
+
+    DEFAULT_CSS = """
+    RootAuditModal #tm-box { border: solid #a16207; }
+    RootAuditModal #tm-title { background: #422006; }
+    RootAuditModal #tm-table > .datatable--header { background: #422006; }
+    RootAuditModal #tm-table > .datatable--cursor { background: #a16207; }
+    """
+    TITLE_TEXT = "ROOT AUDIT — relace"
+    COLUMNS    = tr(("", "Server", "Cluster", "IP", "TTY", "Since", "Duration"),
+                    ("", "Server", "Cluster", "IP", "TTY", "Od", "Trvání"))
+
+    async def fill(self, table):
+        rows = await self.api.get_root_audit()
+        for r in rows:
+            act = bool(r.get("is_active"))
+            table.add_row(
+                Text("●", style="yellow") if act else Text("○", style="grey50"),
+                r.get("server") or "?",
+                r.get("cluster") or "-",
+                r.get("ip") or "-",
+                r.get("tty") or "-",
+                _short_dt(r.get("connected_at")),
+                _age(r.get("connected_at"), None if act else r.get("disconnected_at")),
+            )
+        active = sum(1 for r in rows if r.get("is_active"))
+        return tr(f"[dim]{active} active / {len(rows)} total[/]", f"[dim]{active} aktivních / {len(rows)} celkem[/]")
+
+
+class FleetHealthModal(_TableModal):
+    """Zdravi vsech agentu — stav, verze, pocty alertu."""
+
+    DEFAULT_CSS = """
+    FleetHealthModal #tm-box { border: solid #107c10; }
+    FleetHealthModal #tm-title { background: #0a3d0a; }
+    FleetHealthModal #tm-table > .datatable--header { background: #0a3d0a; }
+    FleetHealthModal #tm-table > .datatable--cursor { background: #107c10; }
+    """
+    TITLE_TEXT = tr("FLEET HEALTH — agents", "ZDRAVÍ FLOTILY — agenti")
+    COLUMNS    = ("", "Host", "Verze", "OS", "24h", "7d", "Celkem", "Lag", "Naposled")
+
+    async def fill(self, table):
+        rows = await self.api.get_agent_health()
+        for a in rows:
+            online = (a.get("status") or "").upper() == "ONLINE"
+            lag = a.get("last_data_lag_ms")
+            table.add_row(
+                Text("●", style="green") if online else Text("●", style="red"),
+                a.get("hostname") or "?",
+                (a.get("agent_version") or "-")[:12],
+                (a.get("os_name") or "-")[:18],
+                str(a.get("alerts_24h") or 0),
+                str(a.get("alerts_7d") or 0),
+                str(a.get("alerts_total") or 0),
+                f"{int(lag)}ms" if isinstance(lag, (int, float)) else "-",
+                _short_dt(a.get("last_seen")),
+            )
+        online = sum(1 for a in rows if (a.get("status") or "").upper() == "ONLINE")
+        offline = len(rows) - online
+        warn = "" if not offline else f"   [red]{offline} offline[/]"
+        return tr(f"[dim]{online} online / {len(rows)} agents{warn}[/]", f"[dim]{online} online / {len(rows)} agentů{warn}[/]")
+
+
+class IncidentsModal(ModalScreen):
+    """Aktivni issues seskupene do incidentu podle casu vzniku."""
+
+    DEFAULT_CSS = """
+    IncidentsModal { align: center middle; }
+    #in-box {
+        width: 92%; height: 86%;
+        background: #0d0d0d; border: solid #7c3aed; layout: vertical;
+    }
+    #in-title {
+        height: 1; background: #2e1065; color: #c4b5fd;
+        padding: 0 1; text-style: bold;
+    }
+    #in-scroll { height: 1fr; background: #000000; }
+    #in-body   { padding: 1 2; color: #cccccc; }
+    #in-footer { height: 1; background: #1a1a1a; color: #888888; padding: 0 1; }
+    """
+    BINDINGS = [
+        Binding("escape", "dismiss", show=False),
+        Binding("r", "reload", "Reload"),
+    ]
+
+    def __init__(self, api):
+        super().__init__()
+        self.api = api
+
+    def compose(self):
+        with Vertical(id="in-box"):
+            yield Static(tr("[bold]INCIDENTS — grouped alerts[/]  r:reload  Esc:close", "[bold]INCIDENTY — seskupené alerty[/]  r:obnovit  Esc:zavřít"), id="in-title")
+            with ScrollableContainer(id="in-scroll"):
+                yield Static(tr("[dim]Loading...[/]", "[dim]Načítám...[/]"), id="in-body")
+            yield Static("", id="in-footer")
+
+    async def on_mount(self):
+        await self._load()
+
+    async def _load(self):
+        body   = self.query_one("#in-body", Static)
+        footer = self.query_one("#in-footer", Static)
+        footer.update(tr("[dim]Loading...[/]", "[dim]Načítám...[/]"))
+        d = await self.api.get_incidents()
+        incidents = d.get("incidents") or []
+        if not incidents:
+            body.update(tr("[green]No grouped incidents.[/]\n\n"
+                           "[dim]Grouping is by start time: one outage that raises\n"
+                           "alerts on several machines is one incident.[/]",
+                           "[green]Žádné seskupené incidenty.[/]\n\n"
+                           "[dim]Seskupuje se podle času vzniku — jeden výpadek,\n"
+                           "který vyrobí alerty na více strojích, je jeden incident.[/]"))
+            footer.update(tr(f"[dim]{d.get('total_issues', 0)} active findings, nothing grouped[/]",
+                             f"[dim]{d.get('total_issues', 0)} aktivních nálezů, žádné seskupení[/]"))
+            return
+        sev_color = {"CRITICAL": "red", "WARNING": "yellow"}
+        out = []
+        for inc in incidents:
+            sev = str(inc.get("severity") or "-").upper()
+            col = sev_color.get(sev, "cyan")
+            out.append(
+                f"[bold {col}]{_esc(inc.get('id', '?'))}[/]  [{col}]{_esc(sev)}[/]  "
+                f"[white]{inc.get('issue_count', 0)} " + tr("alerts", "alertů") + "[/]  "
+                f"[dim]{_esc(_short_dt(inc.get('started_at')))} → {_esc(_short_dt(inc.get('ended_at')))} "
+                f"({inc.get('span_min', 0)} min)[/]"
+            )
+            out.append(tr("   [dim]hosts:[/] ", "   [dim]stroje:[/] ") + _esc(', '.join(inc.get('hosts') or []) or '-'))
+            out.append(tr("   [dim]detectors:[/] ", "   [dim]detektory:[/] ") + _esc(', '.join(inc.get('plugins') or []) or '-'))
+            out.append("")
+        body.update("\n".join(out))
+        footer.update(
+            tr(f"[dim]{len(incidents)} incidents  |  {d.get('grouped_issues', 0)} grouped "
+               f"and {d.get('standalone_issues', 0)} standalone of {d.get('total_issues', 0)} findings[/]",
+               f"[dim]{len(incidents)} incidentů  |  {d.get('grouped_issues', 0)} seskupených "
+               f"a {d.get('standalone_issues', 0)} samostatných z {d.get('total_issues', 0)} nálezů[/]")
+        )
+
+    async def action_reload(self):
+        await self._load()
+
+
+class SloModal(_TableModal):
+    """SLO a error budget po strojich."""
+
+    DEFAULT_CSS = """
+    SloModal #tm-box { border: solid #be123c; }
+    SloModal #tm-title { background: #4c0519; }
+    SloModal #tm-table > .datatable--header { background: #4c0519; }
+    SloModal #tm-table > .datatable--cursor { background: #be123c; }
+    """
+    TITLE_TEXT = tr("SLO — availability and error budget (7 days)", "SLO — dostupnost a error budget (7 dní)")
+    COLUMNS    = tr(("", "Host", "Availability", "Target", "Downtime", "Budget left", "Used"),
+                    ("", "Host", "Dostupnost", "Cíl", "Výpadek", "Budget zbývá", "Využito"))
+
+    async def fill(self, table):
+        rows = await self.api.get_slo(7)
+        breached = 0
+        for r in rows:
+            st = str(r.get("status") or "").lower()
+            ok = st in ("ok", "healthy", "")
+            if not ok:
+                breached += 1
+            used = r.get("budget_used_pct")
+            table.add_row(
+                Text("●", style="green") if ok else Text("●", style="red"),
+                r.get("host") or "?",
+                f"{r.get('uptime_pct', 0):.2f}%",
+                f"{r.get('target_pct', 0):.2f}%",
+                f"{r.get('downtime_min', 0):.0f} min",
+                f"{r.get('budget_remaining_min', 0):.0f} min",
+                f"{used:.0f}%" if isinstance(used, (int, float)) else "-",
+            )
+        warn = "" if not breached else tr(f"   [red]{breached} below target[/]", f"   [red]{breached} mimo cíl[/]")
+        return tr(f"[dim]{len(rows)} hosts{warn}[/]", f"[dim]{len(rows)} strojů{warn}[/]")
+
+

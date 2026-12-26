@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Sentinel Console setup: writes the connection settings and checks that they work.
+
+The program itself and its libraries come with the package (`sentinel-console`), so this wizard only asks
+for the address, the language and how to log in, then writes the config file with mode 0600 from the start.
+
+Where the file goes: as root `/etc/sentinel/sentinel_client.conf` (all users of the machine), otherwise
+`~/.config/sentinel/console.conf` (this user only). `SENTINEL_CONSOLE_CONFIG` overrides both.
+"""
+import configparser
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from getpass import getpass
+
+R, Y, G, C, W, DM, NC = ("\033[1;31m", "\033[1;33m", "\033[1;32m", "\033[1;36m", "\033[1;37m", "\033[0;90m", "\033[0m")
+
+
+def p_ok(m):    print(f"{G}  ✓{NC}  {m}")
+def p_info(m):  print(f"{C}  ·{NC}  {m}")
+def p_warn(m):  print(f"{Y}  !{NC}  {m}")
+def p_err(m):   print(f"{R}  ✗{NC}  {m}")
+def p_head(m):  print(f"\n{W}{'─' * 58}{NC}\n{W}  {m}{NC}")
+
+
+def _system_lang():
+    val = (os.environ.get("SENTINEL_LANG") or os.environ.get("LC_ALL") or os.environ.get("LANG") or "").lower()
+    return "cs" if val.startswith("cs") else "en"
+
+
+LANG = _system_lang()
+
+
+def tr(en, cs):
+    return cs if LANG == "cs" else en
+
+
+def config_path():
+    explicit = os.environ.get("SENTINEL_CONSOLE_CONFIG")
+    if explicit:
+        return explicit
+    if os.geteuid() == 0:
+        return "/etc/sentinel/sentinel_client.conf"
+    return os.path.expanduser("~/.config/sentinel/console.conf")
+
+
+def write_private(path, cfg):
+    """Writes the file with mode 0600 from the first byte (no moment when the secret is readable)."""
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        cfg.write(f)
+    os.chmod(path, 0o600)
+
+
+def setup_config(path):
+    p_head(tr("CONFIGURATION", "KONFIGURACE"))
+    cfg = configparser.ConfigParser()
+    if os.path.exists(path):
+        cfg.read(path)
+        p_info(tr(f"Existing config loaded from {path}", f"Existující config načten z {path}"))
+    if "DEFAULT" not in cfg:
+        cfg["DEFAULT"] = {}
+    d = cfg["DEFAULT"]
+
+    cur = d.get("URL", "http://localhost:5050")
+    url = input(f"  Sentinel URL [{cur}]: ").strip() or cur
+    d["URL"] = url
+    if _plain_http(url):
+        p_warn(tr("Plain http: the API key or password will travel unencrypted. Use https:// if you can.",
+                  "Prosté http: API klíč nebo heslo půjdou nešifrovaně. Pokud to jde, použijte https://."))
+
+    print(f"\n  {DM}" + tr("How to log in:  [k] API key (recommended: works with 2FA and a limited scope, can be revoked)",
+                           "Jak se přihlásit:  [k] API klíč (doporučeno: funguje s 2FA a omezeným rozsahem, jde odvolat)") + f"{NC}")
+    print(f"  {DM}" + tr("                  [p] user name and password", "                    [p] uživatel a heslo") + f"{NC}")
+    mode = input(tr("  Choice [k/p, k]: ", "  Volba [k/p, k]: ")).strip().lower() or "k"
+    if mode.startswith("p"):
+        d["USERNAME"] = input(tr("  Username: ", "  Uživatelské jméno: ")).strip() or d.get("USERNAME", "admin")
+        print(f"  {DM}" + tr("Password (empty = asked at every start; it is not stored then)",
+                             "Heslo (prázdné = zeptá se při každém spuštění, neukládá se)") + f"{NC}")
+        d["PASSWORD"] = getpass(tr("  Password: ", "  Heslo: ")).strip()
+        d.pop("API_KEY", None)
+    else:
+        print(f"  {DM}" + tr("Create it in Sentinel: Settings → REST API keys (scope read to look, write to act).",
+                             "Vytvoříte ho v Sentinelu: Nastavení → REST API klíče (rozsah read pro čtení, write pro zásahy).") + f"{NC}")
+        d["API_KEY"] = getpass(tr("  API key: ", "  API klíč: ")).strip()
+        d["USERNAME"] = d.get("USERNAME", "admin")
+        d.pop("PASSWORD", None)
+    d["LANG"] = LANG
+
+    try:
+        write_private(path, cfg)
+    except OSError as e:
+        p_err(tr(f"Cannot write {path}: {e}", f"Nelze zapsat {path}: {e}"))
+        sys.exit(1)
+    p_ok(tr(f"Config saved: {path}  (mode 600)", f"Config uložen: {path}  (práva 600)"))
+    return d
+
+
+class _KeepKeyHome(urllib.request.HTTPRedirectHandler):
+    """urllib forwards every header on a redirect: the API key must never leave the host it was meant for."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlparse(newurl).netloc != urllib.parse.urlparse(req.full_url).netloc:
+            new.headers.pop("X-api-key", None)
+            new.unredirected_hdrs.pop("X-api-key", None)
+        return new
+
+
+def _plain_http(url):
+    u = urllib.parse.urlparse(url)
+    return u.scheme == "http" and (u.hostname or "").lower() not in ("localhost", "::1") and not (u.hostname or "").startswith("127.")
+
+
+def _status(opener, url, headers=None):
+    req = urllib.request.Request(f"{url}/api/status_check", headers=headers or {})
+    with opener.open(req, timeout=8) as r:
+        return r.status
+
+
+def test_connection(d):
+    p_head(tr("CONNECTION TEST", "TEST PŘIPOJENÍ"))
+    url = d["URL"].rstrip("/")
+    p_info(tr(f"Checking {url} ...", f"Ověřuji {url} ..."))
+    try:
+        import http.cookiejar
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), _KeepKeyHome)
+        if d.get("API_KEY"):
+            code = _status(opener, url, {"X-API-Key": d["API_KEY"]})
+        else:
+            if not d.get("PASSWORD"):
+                p_info(tr("No stored password: the client will ask at start.", "Heslo není uloženo: klient se zeptá při spuštění."))
+                return True
+            data = urllib.parse.urlencode({"username": d["USERNAME"], "password": d["PASSWORD"]}).encode()
+            opener.open(urllib.request.Request(f"{url}/login", data=data, method="POST"), timeout=8).close()
+            code = _status(opener, url)
+        if code == 200:
+            p_ok(tr("Login works ✓", "Přihlášení funguje ✓"))
+            return True
+        p_warn(tr(f"The server answered HTTP {code}.", f"Server odpověděl HTTP {code}."))
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            p_warn(tr("Rejected: wrong key, password or user.", "Odmítnuto: špatný klíč, heslo nebo uživatel."))
+        else:
+            p_warn(tr(f"HTTP error {e.code}.", f"Chyba HTTP {e.code}."))
+    except Exception as e:
+        p_warn(tr("Cannot reach the server: ", "Server není dostupný: ") + str(e))
+    return False
+
+
+def main():
+    global LANG
+    print(f"\n{W}╔══════════════════════════════════════════════════════╗{NC}")
+    print(f"{W}║            SENTINEL CONSOLE — Setup wizard           ║{NC}")
+    print(f"{W}╚══════════════════════════════════════════════════════╝{NC}")
+    choice = input(f"  Language / Jazyk [cs/en, {LANG}]: ").strip().lower()
+    if choice in ("cs", "en"):
+        LANG = choice
+    path = config_path()
+    d = setup_config(path)
+    ok = test_connection(d)
+    p_head(tr("DONE", "HOTOVO"))
+    if ok:
+        p_ok(tr("Everything is set up.", "Vše je nastaveno."))
+    else:
+        p_warn(tr("Saved, but the connection could not be verified. Check the file:", "Uloženo, ale připojení se nepodařilo ověřit. Zkontrolujte soubor:"))
+        print(f"    {C}{path}{NC}")
+    print(f"\n  {G}" + tr("Start the client:", "Spuštění klienta:") + f"{NC}\n    {C}sentinel-console{NC}\n")
+
+
+if __name__ == "__main__":
+    main()
