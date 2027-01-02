@@ -1,0 +1,10 @@
+# The same rules as the server (Sentinel pyproject.toml).
+target-version = "py311"
+line-length = 120
+
+[lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E402", "E701", "E702", "E711", "E712", "E722", "E731", "E741", "W291", "W293"]
+
+[lint.per-file-ignores]
+"tests/*" = ["E", "F", "W"]
